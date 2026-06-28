@@ -9,13 +9,36 @@
 #include <LibJS/Runtime/Realm.h>
 #include <LibWeb/Bindings/Intrinsics.h>
 #include <LibWeb/Bindings/Notification.h>
+#include <LibWeb/Bindings/Permissions.h>
+#include <LibWeb/HTML/EventLoop/EventLoop.h>
+#include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/HTML/StructuredSerialize.h>
 #include <LibWeb/NotificationsAPI/Notification.h>
+#include <LibWeb/PermissionsAPI/Permissions.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h>
+#include <LibWeb/WebIDL/AbstractOperations.h>
 
 namespace Web::NotificationsAPI {
 
 GC_DEFINE_ALLOCATOR(Notification);
+
+// https://notifications.spec.whatwg.org/#get-the-notifications-permission-state
+static Bindings::NotificationPermission get_the_notifications_permission_state()
+{
+    // To get the notifications permission state, run these steps:
+    // 1. Let permissionState be the result of getting the current permission state with "notifications".
+    auto permission_state = Web::PermissionsAPI::get_current_permission_state("notifications"_string);
+
+    // 2. If permissionState is "prompt", then return "default".
+    if (permission_state == Bindings::PermissionState::Prompt)
+        return Bindings::NotificationPermission::Default;
+
+    // 3. Return permissionState.
+    if (permission_state == Bindings::PermissionState::Granted)
+        return Bindings::NotificationPermission::Granted;
+    return Bindings::NotificationPermission::Denied;
+}
 
 Notification::Notification(JS::Realm& realm)
     : DOM::EventTarget(realm)
@@ -233,6 +256,56 @@ Vector<NotificationAction> Notification::actions() const
 
     // FIXME: 3. Return the result of create a frozen array from frozenActions.
     return frozen_actions;
+}
+
+// https://notifications.spec.whatwg.org/#dom-notification-permission
+Bindings::NotificationPermission Notification::permission(JS::VM&)
+{
+    // The static permission getter steps are to return the result of getting the notifications permission state.
+    return get_the_notifications_permission_state();
+}
+
+// https://notifications.spec.whatwg.org/#dom-notification-requestpermission
+GC::Ref<WebIDL::Promise> Notification::request_permission(JS::VM& vm, GC::Ptr<WebIDL::CallbackType> deprecated_callback)
+{
+    auto& realm = *vm.current_realm();
+
+    // 1. Let global be the current global object.
+    auto& global = HTML::current_global_object();
+
+    // 2. Let promise be a new promise in this's relevant Realm.
+    auto promise = WebIDL::create_promise(realm);
+
+    // 3. Run these steps in parallel:
+    // FIXME: Actually run these steps in parallel instead of synchronously.
+    {
+        // 1. Let permissionState be the result of requesting permission to use "notifications".
+        auto permission_state = Web::PermissionsAPI::request_permission(Bindings::PermissionDescriptor { "notifications"_string });
+
+        Bindings::NotificationPermission notification_permission;
+        if (permission_state == Bindings::PermissionState::Granted)
+            notification_permission = Bindings::NotificationPermission::Granted;
+        else if (permission_state == Bindings::PermissionState::Denied)
+            notification_permission = Bindings::NotificationPermission::Denied;
+        else
+            notification_permission = Bindings::NotificationPermission::Default;
+
+        // 2. Queue a global task on the DOM manipulation task source given global to:
+        HTML::queue_global_task(HTML::Task::Source::DOMManipulation, global, GC::create_function(realm.heap(), [&realm, promise, deprecated_callback, notification_permission] {
+            HTML::TemporaryExecutionContext execution_context { realm };
+            auto permission_value = JS::PrimitiveString::create(realm.vm(), Bindings::idl_enum_to_string(notification_permission));
+
+            // 1. If deprecatedCallback is given, then invoke deprecatedCallback with « permissionState » and "report".
+            if (deprecated_callback)
+                (void)WebIDL::invoke_callback(*deprecated_callback, {}, WebIDL::ExceptionBehavior::Report, { { permission_value } });
+
+            // 2. Resolve promise with permissionState.
+            WebIDL::resolve_promise(realm, promise, permission_value);
+        }));
+    }
+
+    // 4. Return promise.
+    return promise;
 }
 
 // https://notifications.spec.whatwg.org/#dom-notification-data

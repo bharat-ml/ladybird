@@ -3,8 +3,8 @@
 interface Notification : EventTarget {
     constructor(DOMString title, optional NotificationOptions options = {});
 
-    // FIXME: static readonly attribute NotificationPermission permission;
-    // FIXME: [Exposed=Window] static Promise<NotificationPermission> requestPermission(optional NotificationPermissionCallback deprecatedCallback);
+    static readonly attribute NotificationPermission permission;
+    [Exposed=Window] static Promise<NotificationPermission> requestPermission(optional NotificationPermissionCallback deprecatedCallback);
 
     static readonly attribute unsigned long maxActions;
 
@@ -70,4 +70,4 @@ dictionary NotificationAction {
     USVString icon;
 };
 
-[FIXME] callback NotificationPermissionCallback = undefined (NotificationPermission permission);
+callback NotificationPermissionCallback = undefined (NotificationPermission permission);

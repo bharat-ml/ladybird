@@ -25,6 +25,9 @@ bool is_permission_supported(String const& name)
     if (name == "geolocation") {
         return true;
     }
+    if (name == "notifications") {
+        return true;
+    }
     return false;
 }
 

@@ -15,6 +15,8 @@
 #include <LibWeb/DOM/EventTarget.h>
 #include <LibWeb/HTML/StructuredSerialize.h>
 #include <LibWeb/HighResolutionTime/EpochTimeStamp.h>
+#include <LibWeb/WebIDL/CallbackType.h>
+#include <LibWeb/WebIDL/Promise.h>
 
 namespace Web::NotificationsAPI {
 
@@ -94,6 +96,12 @@ public:
         // It seems like Chrome is 2, Firefox is undefined, Safari is undefined
         return 0;
     }
+
+    // https://notifications.spec.whatwg.org/#dom-notification-permission
+    static Bindings::NotificationPermission permission(JS::VM&);
+
+    // https://notifications.spec.whatwg.org/#dom-notification-requestpermission
+    static GC::Ref<WebIDL::Promise> request_permission(JS::VM&, GC::Ptr<WebIDL::CallbackType> deprecated_callback);
 
     String const& title() const { return m_notification.title; }
     Bindings::NotificationDirection dir() const { return m_notification.direction; }
