@@ -7,6 +7,9 @@
 #pragma once
 
 #include <AK/Optional.h>
+#include <AK/Utf16String.h>
+#include <AK/Variant.h>
+#include <AK/Vector.h>
 #include <LibWeb/Bindings/HTMLElement.h>
 #include <LibWeb/DOM/Element.h>
 #include <LibWeb/Export.h>
@@ -64,6 +67,19 @@ enum class IsPopover {
     Yes,
     No,
 };
+
+// https://html.spec.whatwg.org/multipage/dom.html#rendered-text-collection-steps
+struct RequiredLineBreakCount {
+    int count { 0 };
+};
+
+// https://html.spec.whatwg.org/multipage/dom.html#get-the-text-steps
+// Implements steps 4 through 7: drop empty strings, trim leading/trailing required-line-break-count
+// items, and collapse each remaining run of required-line-break-count items into a string of as many
+// LF code points as the maximum value in that run. Shared with Range-scoped text collection (see
+// LocalNavigable::selected_text()), which produces the same kind of item list for a selection instead
+// of for a whole element's descendants.
+WEB_API Utf16String collapse_required_line_break_counts(Vector<Variant<Utf16String, RequiredLineBreakCount>>);
 
 class WEB_API HTMLElement
     : public DOM::Element

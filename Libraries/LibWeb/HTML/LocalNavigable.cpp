@@ -10,6 +10,7 @@
 #include <LibCore/Timer.h>
 #include <LibGfx/PaintingSurface.h>
 #include <LibWeb/CSS/ComputedProperties.h>
+#include <LibWeb/CSS/Display.h>
 #include <LibWeb/CSS/PseudoElement.h>
 #include <LibWeb/CSS/SystemColor.h>
 #include <LibWeb/CSS/VisualViewport.h>
@@ -36,8 +37,11 @@
 #include <LibWeb/HTML/BrowsingContextGroup.h>
 #include <LibWeb/HTML/DocumentState.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
+#include <LibWeb/HTML/HTMLBRElement.h>
+#include <LibWeb/HTML/HTMLElement.h>
 #include <LibWeb/HTML/HTMLIFrameElement.h>
 #include <LibWeb/HTML/HTMLInputElement.h>
+#include <LibWeb/HTML/HTMLParagraphElement.h>
 #include <LibWeb/HTML/History.h>
 #include <LibWeb/HTML/HistoryHandlingBehavior.h>
 #include <LibWeb/HTML/LocalNavigable.h>
@@ -3567,13 +3571,101 @@ bool LocalNavigable::is_focused() const
     return &m_page->focused_navigable() == this;
 }
 
+// Inserts line breaks around block-level boxes (and a couple of other special cases) when collecting
+// the text of a Range, loosely modeled on the per-node decisions of the HTML spec's "rendered text
+// collection steps" (https://html.spec.whatwg.org/multipage/dom.html#rendered-text-collection-steps).
+// Unlike that algorithm, this visits a flat, pre-order sequence of nodes — as produced by
+// Range::for_each_contained() — rather than recursing into a single root's subtree. A required line
+// break that must wrap an entire subtree (paragraphs, other block-level boxes) is tracked on a stack
+// while we are still inside that subtree, and is only appended once we observe a node that is no
+// longer one of its descendants.
+class RangeRenderedTextCollector {
+public:
+    void visit_non_text(DOM::Node const& node)
+    {
+        close_blocks_not_containing(node);
+
+        auto* layout_node = node.layout_node();
+        if (!layout_node || !layout_node->has_style_or_parent_with_style())
+            return;
+
+        auto const& computed_values = layout_node->computed_values();
+        if (computed_values.visibility() != CSS::Visibility::Visible)
+            return;
+        if (computed_values.content_visibility() == CSS::ContentVisibility::Hidden)
+            return;
+
+        if (is<HTML::HTMLBRElement>(node)) {
+            m_items.append("\n"_utf16);
+            return;
+        }
+
+        auto display = computed_values.display();
+
+        if (display.is_table_cell() && node.next_sibling())
+            m_items.append("\t"_utf16);
+
+        if (display.is_table_row() && node.next_sibling())
+            m_items.append("\n"_utf16);
+
+        if (is<HTML::HTMLParagraphElement>(node)) {
+            open_block(node, RequiredLineBreakCount { 2 });
+            return;
+        }
+
+        if (display.is_block_outside() || display.is_table_caption())
+            open_block(node, RequiredLineBreakCount { 1 });
+    }
+
+    void append_text(DOM::Node const& node, Utf16View const& text)
+    {
+        close_blocks_not_containing(node);
+
+        if (!text.is_empty())
+            m_items.append(Utf16String::from_utf16(text));
+    }
+
+    String finish()
+    {
+        while (!m_open_blocks.is_empty())
+            close_last_block();
+        return collapse_required_line_break_counts(move(m_items)).to_utf8_but_should_be_ported_to_utf16();
+    }
+
+private:
+    struct OpenBlock {
+        GC::Ref<DOM::Node const> node;
+        RequiredLineBreakCount count;
+    };
+
+    void open_block(DOM::Node const& node, RequiredLineBreakCount count)
+    {
+        m_items.append(count);
+        m_open_blocks.append({ node, count });
+    }
+
+    void close_last_block()
+    {
+        m_items.append(m_open_blocks.last().count);
+        m_open_blocks.take_last();
+    }
+
+    void close_blocks_not_containing(DOM::Node const& node)
+    {
+        while (!m_open_blocks.is_empty() && !node.is_descendant_of(*m_open_blocks.last().node))
+            close_last_block();
+    }
+
+    Vector<Variant<Utf16String, RequiredLineBreakCount>> m_items;
+    Vector<OpenBlock> m_open_blocks;
+};
+
 static String visible_text_in_range(DOM::Range const& range)
 {
     // NOTE: This is an adaption of Range stringification — but we skip over DOM nodes that don't have a corresponding
     //       layout node, and over nodes whose used value of user-select is 'none'. The latter implements
     //       https://drafts.csswg.org/css-ui/#valdef-user-select-none — applied at the clipboard-extraction boundary.
-    StringBuilder builder;
-
+    //       Line breaks are also inserted around block-level boxes; see RangeRenderedTextCollector above.
     auto is_user_select_none = [](DOM::Node const& node) {
         auto const* layout = node.layout_node();
         return layout && layout->user_select_used_value() == CSS::UserSelect::None;
@@ -3585,19 +3677,25 @@ static String visible_text_in_range(DOM::Range const& range)
         return static_cast<DOM::Text const&>(*range.start_container()).data().substring_view(range.start_offset(), range.end_offset() - range.start_offset()).to_utf8_but_should_be_ported_to_utf16();
     }
 
+    RangeRenderedTextCollector collector;
+
     if (is<DOM::Text>(*range.start_container()) && range.start_container()->layout_node() && !is_user_select_none(*range.start_container()))
-        builder.append(static_cast<DOM::Text const&>(*range.start_container()).data().substring_view(range.start_offset()));
+        collector.append_text(*range.start_container(), static_cast<DOM::Text const&>(*range.start_container()).data().substring_view(range.start_offset()));
 
     range.for_each_contained([&](GC::Ref<DOM::Node> node) {
-        if (is<DOM::Text>(*node) && node->layout_node() && !is_user_select_none(*node))
-            builder.append(static_cast<DOM::Text const&>(*node).data());
+        if (is<DOM::Text>(*node)) {
+            if (node->layout_node() && !is_user_select_none(*node))
+                collector.append_text(*node, static_cast<DOM::Text const&>(*node).data().substring_view(0));
+        } else {
+            collector.visit_non_text(*node);
+        }
         return IterationDecision::Continue;
     });
 
     if (is<DOM::Text>(*range.end_container()) && range.end_container()->layout_node() && !is_user_select_none(*range.end_container()))
-        builder.append(static_cast<DOM::Text const&>(*range.end_container()).data().substring_view(0, range.end_offset()));
+        collector.append_text(*range.end_container(), static_cast<DOM::Text const&>(*range.end_container()).data().substring_view(0, range.end_offset()));
 
-    return MUST(builder.to_string());
+    return collector.finish();
 }
 
 String LocalNavigable::selected_text() const

@@ -287,10 +287,6 @@ GC::Ref<DOM::DocumentFragment> HTMLElement::rendered_text_fragment(Utf16View con
     return fragment;
 }
 
-struct RequiredLineBreakCount {
-    int count { 0 };
-};
-
 // https://html.spec.whatwg.org/multipage/dom.html#rendered-text-collection-steps
 static Vector<Variant<Utf16String, RequiredLineBreakCount>> rendered_text_collection_steps(DOM::Node const& node)
 {
@@ -403,6 +399,12 @@ Utf16String HTMLElement::get_the_text_steps()
         return IterationDecision::Continue;
     });
 
+    // 4-7. See collapse_required_line_break_counts().
+    return collapse_required_line_break_counts(move(results));
+}
+
+Utf16String collapse_required_line_break_counts(Vector<Variant<Utf16String, RequiredLineBreakCount>> results)
+{
     // 4. Remove any items from results that are the empty string.
     results.remove_all_matching([](auto& item) {
         return item.visit(
